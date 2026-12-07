@@ -1,6 +1,7 @@
 package org.example.file_manager_cloudflare.file.application;
 
 import io.micrometer.common.util.internal.logging.Slf4JLoggerFactory;
+import org.example.file_manager_cloudflare.common.exception.FileStorageException;
 import org.example.file_manager_cloudflare.file.domain.*;
 import org.example.file_manager_cloudflare.file.domain.port.FileMetadataRepository;
 import org.example.file_manager_cloudflare.file.domain.port.FileStoragePort;
@@ -11,6 +12,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.Optional;
 
@@ -36,71 +38,77 @@ public class UploadFileUseCase {
             throw new IllegalArgumentException("<UploadFileUseCase>: File is empty");
         }
 
-        // 1. Retry-цикл для FileId (BE-1)
-        FileId uniqueFileId = getUniqueFileId();
+        // Чтение потока в память (безопасно, т.к. <= 5 МБ)
+        byte[] fileBytes;
+        try {
+            fileBytes = command.content().readAllBytes();
+        } catch (IOException e) {
+            throw new FileStorageException("Failed to read file content", e);
+        }
 
-        // 2. Создание черновика
-        StorageKey storageKey = new StorageKey("files/" + uniqueFileId.value());
+        // вычисление SHA-256:
+        String sha256 = null;
+        if (command.sizeBytes() <= DEDUPLICATION_LIMIT_BYTES) {
+            sha256 = Sha256Calculator.calculate(new ByteArrayInputStream(fileBytes));
+            log.info("<UploadFileUseCase>: Calculated SHA256: {}", sha256);
+        }
+
+        StorageKey finalStorageKey;
+        String existingETag = null;
+        FileId uniqueFileId;
+
+        if (sha256 != null) {
+            Optional<FileMetadata> existingFile = metadataRepo.findBySha256(sha256);
+            if (existingFile.isPresent()) {
+                FileMetadata duplicate = existingFile.get();
+                finalStorageKey = duplicate.storageKey();
+                existingETag = duplicate.eTag();
+                uniqueFileId = FileId.generateNewRandomUUID();
+                log.info("<UploadFileUseCase>: Deduplication hit! Reusing storageKey: {}", finalStorageKey.value());
+            } else {
+                // Новый файл — свой storageKey (с retry для FileId)
+                uniqueFileId = getUniqueFileId();
+                finalStorageKey = new StorageKey("files/" + uniqueFileId.value());
+            }
+        } else {
+            // Файл > 5MB, без дедупликации
+            uniqueFileId = getUniqueFileId();
+            finalStorageKey = new StorageKey("files/" + uniqueFileId.value());
+        }
+
+        // создание записи
         FileName fileName = new FileName(command.fileName());
-
         FileMediaType mediaType = validateBrowserMediaType(command);
 
         FileMetadata pending = FileMetadata.pending(
                 ownerId,
                 fileName,
-                storageKey,
+                finalStorageKey,
                 mediaType,
                 command.sizeBytes()
         );
 
-        // Создание записи в бд
         FileMetadata created = transactionTemplate.execute(status ->
                 metadataRepo.createFile(pending)
         );
 
-        // Логика дедупликации и загрузки
-        String sha256 = null;
-        String eTag = null;
-        StorageKey finalStorageKey = storageKey;
-
-        if (command.sizeBytes() <= DEDUPLICATION_LIMIT_BYTES) {
+        // если это новый файл - взятие eTag оригинала
+        String eTag;
+        if (existingETag != null) {
+            eTag = existingETag;
+        }
+        // иначе создание нового файла с возвратом eTag как пути сохранения
+        else {
             try {
-                // Чтение потока в память (безопасно, т.к. <= 5 МБ)
-                byte[] fileBytes = command.content().readAllBytes();
-
-                // Подсчет хэша
-                sha256 = Sha256Calculator.calculate(new ByteArrayInputStream(fileBytes));
-                log.info("<UploadFileUseCase>: Calculated SHA256: {}", sha256);
-
-                // Проверка дедупликации
-                Optional<FileMetadata> existingFile = metadataRepo.findBySha256(sha256);
-
-                // Логика дедупликации
-                if (existingFile.isPresent()) {
-                    FileMetadata duplicate = existingFile.get();
-                    finalStorageKey = duplicate.storageKey();
-                    eTag = duplicate.eTag(); // Берём eTag оригинала
-                    log.info("<UploadFileUseCase>: Deduplication hit! Reusing storageKey: {}", finalStorageKey.value());
-                } else {
-                    // НОВЫЙ файл. НОВЫЙ поток из тех же байтов для S3
-                    InputStream uploadStream = new ByteArrayInputStream(fileBytes);
-                    StoredFile storedFile = storagePort.storeFile(uploadStream, new StoreCommand(storageKey, mediaType, command.sizeBytes()));
-                    eTag = storedFile.eTag();
-                }
-            } catch (Exception e) {
-                handleUploadFailure(created, e);
-            }
-        } else {
-            // Файл > 5 МБ. Без дедупликации, возврат оригинального потока как есть
-            try {
-                StoredFile storedFile = storagePort.storeFile(command.content(), new StoreCommand(storageKey, mediaType, command.sizeBytes()));
+                StoreCommand storeCommand = new StoreCommand(finalStorageKey, mediaType, command.sizeBytes());
+                StoredFile storedFile = storeFileWithRetry(fileBytes, storeCommand, 3);
                 eTag = storedFile.eTag();
             } catch (Exception e) {
                 handleUploadFailure(created, e);
+                throw new FileStorageException("Failed to upload file to storage", e);
             }
         }
 
-        // Сохранение финального статуса
         created.markReady(eTag, sha256);
         transactionTemplate.executeWithoutResult(status -> metadataRepo.saveFile(created));
 
@@ -149,5 +157,31 @@ public class UploadFileUseCase {
         if (filename.endsWith(".pdf")) return new FileMediaType("application/pdf");
 
         throw new IllegalArgumentException("<UploadFileUseCase>: Неподдерживаемый тип файла от браузера: " + filename);
+    }
+
+    private StoredFile storeFileWithRetry(byte[] fileBytes, StoreCommand storeCommand, int maxRetries) {
+        Exception lastException = null;
+
+        for (int attempt = 1; attempt <= maxRetries; attempt++) {
+            try {
+                InputStream uploadStream = new ByteArrayInputStream(fileBytes);
+                return storagePort.storeFile(uploadStream, storeCommand);
+            } catch (Exception e) {
+                lastException = e;
+                log.warn("<UploadFileUseCase>: S3 upload attempt {}/{} failed: {}",
+                        attempt, maxRetries, e.getMessage());
+
+                if (attempt < maxRetries) {
+                    try {
+                        Thread.sleep((long) Math.pow(2, attempt) * 1000);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new FileStorageException("Upload interrupted", ie);
+                    }
+                }
+            }
+        }
+
+        throw new FileStorageException("Failed to upload file after " + maxRetries + " attempts", lastException);
     }
 }

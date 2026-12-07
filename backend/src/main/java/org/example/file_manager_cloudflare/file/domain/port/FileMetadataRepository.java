@@ -2,6 +2,7 @@ package org.example.file_manager_cloudflare.file.domain.port;
 
 import org.example.file_manager_cloudflare.file.domain.*;
 
+import java.time.Instant;
 import java.util.Optional;
 
 public interface FileMetadataRepository {
@@ -17,4 +18,6 @@ public interface FileMetadataRepository {
     Optional<FileMetadata> findBySha256(String sha256);
 
     void markAsDeleted(FileId id);
+
+    int deleteFailedFilesOlderThan(Instant cutoff);
 }

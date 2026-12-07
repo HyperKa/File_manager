@@ -87,4 +87,10 @@ public class JpaFileMetadataRepositoryAdapter implements FileMetadataRepository 
         }
     }
 
+    @Override
+    @Transactional
+    public int deleteFailedFilesOlderThan(Instant cutoff) {
+        return jpaRepository.deleteByStatusAndCreatedAtBefore(FileStatus.FAILED, cutoff);
+    }
+
 }

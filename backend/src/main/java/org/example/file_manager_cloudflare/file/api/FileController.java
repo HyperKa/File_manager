@@ -1,6 +1,7 @@
 package org.example.file_manager_cloudflare.file.api;
 
 import jakarta.validation.Valid;
+import org.example.file_manager_cloudflare.common.exception.FileNotFoundException;
 import org.example.file_manager_cloudflare.file.application.*;
 import org.example.file_manager_cloudflare.file.domain.FileId;
 import org.example.file_manager_cloudflare.file.domain.FileMetadata;
@@ -115,9 +116,8 @@ public class FileController {
     public ResponseEntity<InputStreamResource> getFile(@PathVariable("id") UUID id) {
         FileId fileId = new FileId(id);
         FileMetadata metadata = downloadFileUseCase.execute(fileId)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "File not found"
+                .orElseThrow(() -> new FileNotFoundException(
+                        "File with id '" + fileId + "' not found"
                 ));
 
         InputStream inputStream = fileStoragePort.getFileContent(metadata.storageKey());

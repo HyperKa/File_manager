@@ -30,7 +30,10 @@ public interface FileRecordJpaRepository extends JpaRepository<FileRecordEntity,
                       @Param("deletedAt") Instant deletedAt,
                       @Param("status") FileStatus status);
 
-    // ⚠️ ВАЖНО: имена полей Entity! У тебя поле называется fileId, ownerId.
     Optional<FileRecordEntity> findByFileIdAndDeletedAtIsNull(UUID fileId);
     List<FileRecordEntity> findAllByOwnerIdAndDeletedAtIsNull(UUID ownerId);
+
+    @Modifying
+    @Query("DELETE FROM FileRecordEntity e WHERE e.status = :status AND e.createdAt < :cutoff")
+    int deleteByStatusAndCreatedAtBefore(@Param("status") FileStatus status, @Param("cutoff") Instant cutoff);
 }
