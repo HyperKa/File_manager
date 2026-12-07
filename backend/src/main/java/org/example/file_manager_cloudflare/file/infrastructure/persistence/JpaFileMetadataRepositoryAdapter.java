@@ -30,10 +30,6 @@ public class JpaFileMetadataRepositoryAdapter implements FileMetadataRepository 
         return jpaRepository.save(entity).toDomain();
     }
 
-    /**
-     * ГЛАВНАЯ ФИЧА SOFT DELETE: findById НЕ ВИДИТ УДАЛЁННЫЕ ФАЙЛЫ
-     * UseCase думает, что файл реально удалён, хотя в БД он есть с deletedAt != null
-     */
     @Override
     public Optional<FileMetadata> findFileById(FileId id) {
         return jpaRepository.findByFileIdAndDeletedAtIsNull(id.value())

@@ -24,7 +24,7 @@ class GlobalExceptionHandlerTest {
     void shouldReturn404ForFileNotFound() {
         var ex = new FileNotFoundException("File with id 'abc' not found");
 
-        ResponseEntity<ErrorResponse> response = handler.handleFileNotFound(ex);
+        ResponseEntity<ErrorResponse> response = handler.handleNotFound(ex);
 
         assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
         assertNotNull(response.getBody());
@@ -39,7 +39,7 @@ class GlobalExceptionHandlerTest {
     void shouldReturn400ForInvalidFileName() {
         var ex = new InvalidFileNameException("File name cannot be empty");
 
-        ResponseEntity<ErrorResponse> response = handler.handleInvalidFileName(ex);
+        ResponseEntity<ErrorResponse> response = handler.handleInvalidName(ex);
 
         assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
         assertEquals(400, response.getBody().status());
@@ -51,7 +51,7 @@ class GlobalExceptionHandlerTest {
     void shouldReturn500ForStorageError() {
         var ex = new FileStorageException("Connection timeout to S3", new RuntimeException("timeout"));
 
-        ResponseEntity<ErrorResponse> response = handler.handleFileStorage(ex);
+        ResponseEntity<ErrorResponse> response = handler.handleStorage(ex);
 
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
         assertEquals(500, response.getBody().status());
@@ -65,7 +65,7 @@ class GlobalExceptionHandlerTest {
     void shouldReturn500ForUnexpectedError() {
         var ex = new NullPointerException("internal NPE");
 
-        ResponseEntity<ErrorResponse> response = handler.handleGeneric(ex);
+        ResponseEntity<ErrorResponse> response = handler.handleAny(ex);
 
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
         assertEquals("An unexpected error occurred", response.getBody().message());

@@ -1,5 +1,6 @@
 package org.example.file_manager_cloudflare.application;
 
+import org.example.file_manager_cloudflare.common.exception.FileNotFoundException;
 import org.example.file_manager_cloudflare.file.application.RenameFileUseCase;
 import org.example.file_manager_cloudflare.file.domain.FileId;
 import org.example.file_manager_cloudflare.file.domain.FileMetadata;
@@ -56,8 +57,7 @@ class RenameFileUseCaseTest {
         FileMetadata result = renameFileUseCase.execute(fileId, "new_name.pdf");
 
         assertEquals("new_name.pdf", result.fileName().value());
-        // теперь saveFile со сменой version нет, следовательно этот тест откорректирован:
-        verify(metadataRepository, times(0)).saveFile(eq(metadata));
+        verify(metadataRepository, times(1)).saveFile(eq(metadata));
     }
 
     @Test
@@ -66,7 +66,7 @@ class RenameFileUseCaseTest {
         when(metadataRepository.findFileById(eq(fileId)))
                 .thenReturn(Optional.empty());
 
-        assertThrows(ResponseStatusException.class, () ->
+        assertThrows(FileNotFoundException.class, () ->
         {
             renameFileUseCase.execute(fileId, "new_name.pdf");
         });

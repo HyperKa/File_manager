@@ -1,11 +1,15 @@
 package org.example.file_manager_cloudflare.api;
 
+import org.example.file_manager_cloudflare.common.exception.FileNotFoundException;
+import org.example.file_manager_cloudflare.file.api.FileController;
+import org.example.file_manager_cloudflare.file.api.GlobalExceptionHandler;
 import org.example.file_manager_cloudflare.file.application.*;
 import org.example.file_manager_cloudflare.file.domain.*;
 import org.example.file_manager_cloudflare.file.domain.port.FileStoragePort;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -35,7 +39,8 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@WebMvcTest
+@WebMvcTest(FileController.class)
+@Import(GlobalExceptionHandler.class)
 class FileControllerTest {
 
     // Инструмент для отправки HTTP-запросов в тест
@@ -187,19 +192,17 @@ class FileControllerTest {
     // 2. Загрузка некорректна
     @Test
     void shouldReturnBadRequestWhenFileIsEmpty() throws Exception {
-        // новый файл с пустым массивом байт (size = 0)
-        MockMultipartFile emptyFile = new MockMultipartFile(
-                "file",
-                "empty.pdf",
-                "application/pdf",
-                new byte[0] // Пустое содержимое
-        );
+        when(uploadFileUseCase.uploadFile(any(UploadFileCommand.class), any(UserId.class)))
+                .thenThrow(new IllegalArgumentException("File is empty"));
 
-        // запрос
-        mockMvc.perform(multipart("/api/v1/files")
-                        .file(emptyFile))
-                // контроллер (или глобальный обработчик ошибок) вернул 400
-                .andExpect(status().isBadRequest());
+        MockMultipartFile emptyFile = new MockMultipartFile(
+                "file", "empty.pdf", "application/pdf", new byte[0]);
+
+        mockMvc.perform(multipart("/api/v1/files").file(emptyFile))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.error").value("Bad Request"));
     }
 
     @Test
@@ -248,13 +251,16 @@ class FileControllerTest {
 
     @Test
     void downloadFile_WhenFileNotFound_Returns404() throws Exception {
-        // Arrange
         UUID fileId = UUID.randomUUID();
+
+        // UseCase должен выбрасывать FileNotFoundException, а не возвращать Optional.empty()
         when(downloadFileUseCase.execute(eq(new FileId(fileId))))
-                .thenReturn(Optional.empty());
+                .thenThrow(new FileNotFoundException("File with id '" + fileId + "' not found"));
 
         mockMvc.perform(get("/api/v1/files/{id}/content", fileId))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value(404));
     }
 
     @Test
@@ -339,13 +345,17 @@ class FileControllerTest {
         UUID fileId = UUID.randomUUID();
         String jsonBody = "{\"newName\": \"new.pdf\"}";
 
+        // доменное исключение вместо Spring-обёртки
         when(renameFileUseCase.execute(eq(new FileId(fileId)), any()))
-                .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND));
+                .thenThrow(new FileNotFoundException("File with id '" + fileId + "' not found"));
 
         mockMvc.perform(patch("/api/v1/files/{id}", fileId)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(jsonBody))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value(404))
+                .andExpect(jsonPath("$.error").value("Not Found"));
     }
 
 
@@ -355,7 +365,6 @@ class FileControllerTest {
     @Test
     void deleteFile_WhenFileExists_Returns204() throws Exception {
         UUID fileId = UUID.randomUUID();
-
 
         // void метод:
         doNothing().when(deleteFileUseCase).execute(any(FileId.class));
@@ -369,13 +378,17 @@ class FileControllerTest {
 
     @Test
     void deleteFile_WhenFileNotFound_Returns404() throws Exception {
-        // Arrange
         UUID fileId = UUID.randomUUID();
-        doThrow(new ResponseStatusException(HttpStatus.NOT_FOUND))
-                .when(deleteFileUseCase).execute(any(FileId.class));
+
+        // доменное исключение
+        doThrow(new FileNotFoundException("File with id '" + fileId + "' not found"))
+                .when(deleteFileUseCase)
+                .execute(any(FileId.class));
 
         mockMvc.perform(delete("/api/v1/files/{id}", fileId))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value(404));
     }
 
 }

@@ -63,7 +63,7 @@ public class FileController {
 
         // валидация пустого файла:
         if (file.isEmpty()) {
-            return ResponseEntity.badRequest().build();
+            throw new IllegalArgumentException("File is empty");
         }
         UploadFileCommand command = new UploadFileCommand(
                 file.getInputStream(),
